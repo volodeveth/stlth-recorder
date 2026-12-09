@@ -170,9 +170,24 @@ still be listened to, one that was never recorded cannot.
 ## Transcription
 
 **Runs on its own after every recording** — switchable off in settings. It works in the
-background, one session at a time: recognition takes roughly as long as the
-conversation itself, per track, and two sessions in a row would otherwise compete for
+background, one session at a time: two sessions in a row would otherwise compete for
 the machine of somebody who has just hung up.
+
+**On the GPU when there is one.** The app ships two whisper.cpp builds: a Vulkan build
+that runs on the graphics card, integrated ones included, and the official CPU build.
+The Vulkan build goes first; if it cannot start or fails, the same track is recognised
+again on the CPU. Same model, same VAD. Measured on an Intel Core Ultra 5 125H with
+integrated Arc graphics, on mains power, on 8 minutes of a real two-track Ukrainian
+call:
+
+| Build | Time |
+|---|---|
+| CPU, whisper.cpp 1.9.6 | 13 min 14 s |
+| Vulkan, whisper.cpp 1.9.6 | **3 min 07 s** |
+
+The words differ from the previous CPU build's output by 9.5% — less than moving the CPU
+build itself from 1.9.2 to 1.9.6 changes them (12.5%), so this is whisper's own
+numerical noise, not a loss of quality.
 
 Manually: `Recent recordings` → session → **Transcribe**. Runs on whisper.cpp entirely
 on the device; audio is never uploaded.
