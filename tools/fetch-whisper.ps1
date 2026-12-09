@@ -4,9 +4,9 @@
 # а моделі довантажуються з меню на вимогу — рекордер, чия основна робота розпізнавання
 # не потребує, не мусить тягнути півгігабайта кожному.
 #
-# Береться офіційна CPU-збірка whisper.cpp: без CUDA, без BLAS. Транскрибація тут —
-# пакетна робота після розмови, її ніхто не чекає в реальному часі, а збірка під
-# конкретне залізо перетворила б «розпакував і працює» на «а яка в тебе відеокарта».
+# Береться офіційна CPU-збірка whisper.cpp: без CUDA, без BLAS. Вона працює на будь-якій
+# машині й лишається запасним шляхом. Швидша збірка для відеокарти (Vulkan) кладеться
+# окремо, у підтеку vulkan, скриптом build-whisper-vulkan.ps1.
 
 param(
     [string]$Tag = "latest",
@@ -15,14 +15,26 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$api = if ($Tag -eq "latest") {
-    "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest"
-} else {
-    "https://api.github.com/repos/ggml-org/whisper.cpp/releases/tags/$Tag"
-}
+$headers = @{ "User-Agent" = "stlth-recorder" }
 
 Write-Host "== шукаю збірку whisper.cpp ==" -ForegroundColor Cyan
-$release = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "stlth-recorder" }
+if ($Tag -eq "latest") {
+    # З v1.9.3 теги виду vX.Y.Z виходять без файлів: збірки лежать на сусідніх тегах
+    # bNNNN. Тому «найновіший» — це найсвіжіший реліз, у якому архів справді є, а не
+    # releases/latest. Ці bNNNN позначені як prerelease, тож за цією ознакою не відсіюються.
+    # Спершу в змінну: PowerShell 5.1 передає JSON-масив з Invoke-RestMethod у конвеєр
+    # одним об'єктом, і фільтр бачив би весь список разом.
+    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=20" -Headers $headers
+    $release = $releases |
+        Where-Object { -not $_.draft -and ($_.assets.name -contains "whisper-bin-x64.zip") } |
+        Select-Object -First 1
+    if (-not $release) {
+        throw "У жодному з останніх релізів whisper.cpp немає whisper-bin-x64.zip"
+    }
+} else {
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/releases/tags/$Tag" -Headers $headers
+}
+
 $asset = $release.assets | Where-Object { $_.name -eq "whisper-bin-x64.zip" } | Select-Object -First 1
 
 if (-not $asset) {

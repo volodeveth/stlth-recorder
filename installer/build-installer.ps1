@@ -48,6 +48,16 @@ if (-not $SkipWhisper) {
         # збірку релізу немає підстав.
         Write-Host "whisper не додано: $_" -ForegroundColor Yellow
     }
+
+    # Vulkan-збірка — окремо й теж опційно: без неї розпізнавання лишається на
+    # процесорі, як було, лише повільніше. Застосунок бере її першою, а якщо вона не
+    # запуститься чи відмовить — переходить на процесорну.
+    try {
+        & "$root\tools\build-whisper-vulkan.ps1" -Destination "$root\publish\whisper\vulkan"
+    }
+    catch {
+        Write-Host "Vulkan-збірку whisper не додано: $_" -ForegroundColor Yellow
+    }
 }
 
 Write-Host "== portable ZIP ==" -ForegroundColor Cyan

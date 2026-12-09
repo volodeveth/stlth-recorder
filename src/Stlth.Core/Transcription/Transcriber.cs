@@ -30,12 +30,15 @@ public sealed partial class Transcriber
     private const int BlockedByPolicy = 4551;
 
     private readonly string _executable;
+    private readonly string _gpuExecutable;
     private readonly ModelInstaller _models;
 
-    public Transcriber(string? executable = null, ModelInstaller? models = null)
+    public Transcriber(string? executable = null, ModelInstaller? models = null,
+                       string? gpuExecutable = null)
     {
         _executable = executable ?? DefaultExecutable;
         _models = models ?? new ModelInstaller();
+        _gpuExecutable = gpuExecutable ?? DefaultGpuExecutable;
     }
 
     /// <summary>
@@ -45,14 +48,22 @@ public sealed partial class Transcriber
     public static string DefaultExecutable { get; } = Path.Combine(
         AppContext.BaseDirectory, "whisper", "whisper-cli.exe");
 
-    public bool IsAvailable => File.Exists(_executable) && _models.IsInstalled;
+    /// <summary>
+    /// Vulkan-варіант whisper-cli лежить в окремій теці, щоб він міг співіснувати
+    /// з процесорною збіркою та використовуватися лише за наявності.
+    /// </summary>
+    public static string DefaultGpuExecutable { get; } = Path.Combine(
+        AppContext.BaseDirectory, "whisper", "vulkan", "whisper-cli.exe");
+
+    public bool IsAvailable =>
+        (File.Exists(_executable) || File.Exists(_gpuExecutable)) && _models.IsInstalled;
 
     /// <summary>Чому транскрибація недоступна — щоб меню могло сказати це прямо.</summary>
     public string? UnavailableReason
     {
         get
         {
-            if (!File.Exists(_executable))
+            if (!File.Exists(_executable) && !File.Exists(_gpuExecutable))
             {
                 return Localization.Strings.WhisperMissing;
             }
@@ -125,7 +136,29 @@ public sealed partial class Transcriber
             Localization.Strings.WhisperCode, vad,
             TranscriptionLoad.ThreadsPerTrack(Environment.ProcessorCount));
 
-        var startInfo = new ProcessStartInfo(_executable)
+        if (File.Exists(_gpuExecutable))
+        {
+            var gpuLines = await RunExecutableAsync(
+                _gpuExecutable, arguments, audio, speaker, cancellation,
+                fallbackOnFailure: true);
+            if (gpuLines is not null)
+            {
+                return gpuLines;
+            }
+        }
+
+        return await RunExecutableAsync(
+                   _executable, arguments, audio, speaker, cancellation,
+                   fallbackOnFailure: false)
+               ?? throw new TranscriptionException(
+                   Localization.Strings.WhisperLaunchFailed(string.Empty));
+    }
+
+    private async Task<List<Line>?> RunExecutableAsync(
+        string executable, IReadOnlyList<string> arguments, string audio, string speaker,
+        CancellationToken cancellation, bool fallbackOnFailure)
+    {
+        var startInfo = new ProcessStartInfo(executable)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -139,39 +172,64 @@ public sealed partial class Transcriber
             startInfo.ArgumentList.Add(argument);
         }
 
-        using var process = Launch(startInfo);
+        Process process;
         try
         {
-            process.PriorityClass = TranscriptionLoad.Priority;
+            process = Launch(startInfo);
         }
-        catch
+        catch (Exception) when (fallbackOnFailure)
         {
-            // Зміна пріоритету не повинна переривати транскрибацію.
+            return null;
         }
-
-        var output = await process.StandardOutput.ReadToEndAsync(cancellation);
-        var errors = await process.StandardError.ReadToEndAsync(cancellation);
-        await process.WaitForExitAsync(cancellation);
-
-        if (process.ExitCode != 0)
+        catch (TranscriptionException)
         {
-            throw new TranscriptionException(
-                Localization.Strings.WhisperFailed(process.ExitCode, errors.Trim()));
+            throw;
         }
-
-        var lines = Parse(output, speaker);
-
-        // whisper-cli виходить із кодом 0 навіть тоді, коли не зміг прочитати
-        // аудіофайл — про невдачу він каже лише рядком у stderr. Без цієї перевірки
-        // нечитабельна доріжка виглядала б для людини як тиша: транскрипт із написом
-        // «мовлення не розпізнано» і жодного натяку, що насправді сталося.
-        if (lines.Count == 0 && FailedToRead(errors))
+        catch (Exception e)
         {
-            throw new TranscriptionException(
-                Localization.Strings.WhisperUnreadable(Path.GetFileName(audio)));
+            throw new TranscriptionException(Localization.Strings.WhisperLaunchFailed(e.Message));
         }
 
-        return lines;
+        using (process)
+        {
+            try
+            {
+                process.PriorityClass = TranscriptionLoad.Priority;
+            }
+            catch
+            {
+                // Зміна пріоритету не повинна переривати транскрибацію.
+            }
+
+            var output = await process.StandardOutput.ReadToEndAsync(cancellation);
+            var errors = await process.StandardError.ReadToEndAsync(cancellation);
+            await process.WaitForExitAsync(cancellation);
+
+            if (process.ExitCode != 0)
+            {
+                if (fallbackOnFailure)
+                {
+                    return null;
+                }
+
+                throw new TranscriptionException(
+                    Localization.Strings.WhisperFailed(process.ExitCode, errors.Trim()));
+            }
+
+            var lines = Parse(output, speaker);
+
+            // whisper-cli виходить із кодом 0 навіть тоді, коли не зміг прочитати
+            // аудіофайл — про невдачу він каже лише рядком у stderr. Без цієї перевірки
+            // нечитабельна доріжка виглядала б для людини як тиша: транскрипт із написом
+            // «мовлення не розпізнано» і жодного натяку, що насправді сталося.
+            if (lines.Count == 0 && FailedToRead(errors))
+            {
+                throw new TranscriptionException(
+                    Localization.Strings.WhisperUnreadable(Path.GetFileName(audio)));
+            }
+
+            return lines;
+        }
     }
 
     internal static List<string> BuildArguments(string model, string audio, string language,
